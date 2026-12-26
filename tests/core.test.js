@@ -7,6 +7,7 @@ const { renderMarkdown } = require('../src/core/markdown-safe');
 const {
   protectLongIds,
   safeParseJson,
+  compactApiPayload,
   validateReadonlyPath,
   validateReadonlyRequest,
   renderTemplatePath,
@@ -128,7 +129,7 @@ describe('AdOps Copilot core modules', () => {
   it('executes 2-stage silent liveboard cascade recipes and triggers self-heal on broken required endpoints', async () => {
     const fixedNow = Date.parse('2026-12-25T15:00:00+08:00');
     const seed = DEFAULT_RECIPES['localads.chengzijianzhan.cn'];
-    assert.equal(seed.version, 2);
+    assert.equal(seed.version, 3);
 
     const seenRooms = [];
     const run = await executeRecipe(
@@ -429,5 +430,105 @@ describe('AdOps Copilot core modules', () => {
     } finally {
       server.close();
     }
+  });
+
+  it('supports v3 silent video material analytics, decay trend, quality assessment, read-only guardrails, and Stage-2 joinBy ASR script batch cascade', async () => {
+    assert.equal(validateReadonlyRequest('POST', '/material_center/api/v1/analysis/adv/video/material_list?advid=1').ok, true);
+    assert.equal(validateReadonlyRequest('POST', '/material_center/api/v1/analysis/assess/modules?advid=1').ok, true);
+    assert.equal(validateReadonlyRequest('POST', '/material_center/api/v1/aic/insight/content_unstanding?advid=1').ok, true);
+    assert.equal(validateReadonlyRequest('POST', '/material_center/api/v1/analysis/deleteReport?advid=1').ok, false);
+    assert.equal(validateReadonlyRequest('POST', '/material_center/api/v1/insight/updateTag?advid=1').ok, false);
+
+    const seed = DEFAULT_RECIPES['localads.chengzijianzhan.cn'];
+    assert.equal(seed.version, 3);
+    assert.equal(validateRecipe(seed).ok, true);
+
+    const compList = compactApiPayload({
+      code: 0,
+      data: {
+        page_info: { total_count: '28' },
+        materials: [{
+          material_id: '7000000000000000001',
+          title: '示例爆款视频素材',
+          duration: 14.5,
+          video_url: 'https://example.invalid/huge-signed-url',
+          play_token: 'huge-token',
+          metrics: {
+            stat_cost: '1200', show_cnt: '50000', cpm_platform: '24',
+            click_cnt: '1500', ctr: '3.0', play_duration_3s_rate: '26.5',
+            play_duration_5s_rate: '15.2', play_over_rate: '5.1',
+            convert_cnt: '60', conversion_rate: '4.0', conversion_cost: '20',
+            oto_pay_order_count: '45', oto_pay_order_amount: '18000', oto_pay_order_roi: '15.0',
+          },
+        }],
+      },
+    });
+    assert.equal(compList.totalCount, 28);
+    assert.equal(compList.materials[0].payRoi, 15);
+    assert.equal('video_url' in compList.materials[0], false);
+
+    const compTrend = compactApiPayload({
+      code: 0,
+      data: {
+        material_info: [{
+          material_id: '7000000000000000001',
+          title: '示例主力素材',
+          metrics: { stat_cost: 6000, click_cnt: 2000, convert_cnt: 100 },
+          metric_list: [
+            { date: '2026-12-23', metrics: { stat_cost: 4000, click_cnt: 1400, convert_cnt: 70 } },
+            { date: '2026-12-25', metrics: { stat_cost: 1200, click_cnt: 400, convert_cnt: 20 } },
+          ],
+        }],
+      },
+    });
+    assert.match(compTrend.topMaterials[0].trendHint, /衰减/);
+
+    const seenMids = [];
+    const run = await executeRecipe(
+      seed,
+      'https://localads.chengzijianzhan.cn/lamp/pc/promotion/roi2?advid=1000000000000001',
+      async (p, opts) => {
+        if (p.includes('getBalance')) return { ok: true, status: 200, text: '{"status_code":0,"data":{"validBalance":100000000}}' };
+        if (p.includes('getOverviewMetrics')) return { ok: true, status: 200, text: '{"status_code":0,"data":{"data":{"totalMetrics":{"stat_cost":100},"statsDataRows":[]}}}' };
+        if (p.includes('material_list')) {
+          return {
+            ok: true,
+            status: 200,
+            text: JSON.stringify({
+              code: 0,
+              data: {
+                page_info: { total_count: '2' },
+                materials: [
+                  { material_id: '7000000000000000001', title: '视频A', duration: 14, metrics: { stat_cost: '800', oto_pay_order_roi: '18.5' } },
+                  { material_id: '7000000000000000002', title: '视频B', duration: 20, metrics: { stat_cost: '400', oto_pay_order_roi: '6.2' } },
+                ],
+              },
+            }),
+          };
+        }
+        if (p.includes('content_unstanding')) {
+          seenMids.push(opts?.body?.mids);
+          return {
+            ok: true,
+            status: 200,
+            text: JSON.stringify({
+              code: 0,
+              data: {
+                '7000000000000000001': {
+                  asr: '开业团购特惠限时抢购，点击下方直接领券！',
+                  asr_struct: ['价格优惠', '引导购买'],
+                  tag_map: { '1': ['真人口播'], '203': ['限时特惠'] },
+                },
+              },
+            }),
+          };
+        }
+        return { ok: true, status: 200, text: '{"status_code":0,"data":{}}' };
+      },
+      Date.parse('2026-12-26T18:00:00+08:00')
+    );
+    assert.equal(run.ok, true);
+    assert.deepEqual(seenMids, ['7000000000000000001,7000000000000000002']);
+    assert.equal(run.results.materialScripts.data.scripts[0].scriptStruct[0], '价格优惠');
   });
 });

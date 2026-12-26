@@ -7,11 +7,11 @@
  * Versioned (__adopsHookVersion = 3) so live hot-reloads seamlessly upgrade open tabs with zero refresh.
  */
 (function installAdOpsPageHook() {
-  if (window.__adopsHookVersion === 4) return;
+  if (window.__adopsHookVersion === 5) return;
   if (typeof window.__adopsPageHookCleanup === 'function') {
     try { window.__adopsPageHookCleanup(); } catch {}
   }
-  window.__adopsHookVersion = 4;
+  window.__adopsHookVersion = 5;
 
   const MAX_ENTRIES = 50;
   const MAX_RAW_CHARS = 512_000;
@@ -81,7 +81,8 @@
     }
     const hasQueryStart = QUERY_PREFIXES.has(first) || (first === 'batch' && QUERY_PREFIXES.has(second));
     const hasQueryEnd = QUERY_SUFFIXES.has(last) || (/^v\d+$/.test(last) && QUERY_SUFFIXES.has(prevLast));
-    if (!hasQueryStart && !hasQueryEnd) {
+    const inReadonlyAnalysisScope = segs.some(s => s === 'analysis' || s === 'insight') && !words.some(w => WRITE_VERBS.has(w));
+    if (!hasQueryStart && !hasQueryEnd && !inReadonlyAnalysisScope) {
       return { ok: false, error: `POST 路径不符合只读查询命名白名单: ${lastSeg}` };
     }
     return { ok: true, method: 'POST', path: target };

@@ -1,13 +1,13 @@
 'use strict';
 /**
- * Universal self-evolving read-only data recipe engine (v2).
+ * Universal self-evolving read-only data recipe engine (v3).
  * - Zero hardcoded platform logic in the execution engine.
- * - Protects 16-20 digit 64-bit IDs (roomId/adId/livingRoomIds) as strings before JSON.parse.
+ * - Protects 16-20 digit 64-bit IDs (roomId/adId/material_id) as strings before JSON.parse.
  * - Strictly enforces same-origin GET or safe read-only query POST (blocks all write verbs).
- * - Supports 2-stage cascade (`forEach`) fan-out so Stage-1 lists (e.g. active live rooms)
- *   automatically trigger Stage-2 detail pulls (e.g. liveboard real-time metrics) completely silently.
- * - Seeds a verified LocalAds v2 starter recipe covering overviews, active live/store plans,
- *   live room list, and silent liveboard metrics — overwritable anytime via save_recipe.
+ * - Supports 2-stage cascade (`forEach`, both fan-out & `joinBy` single-request batch) so Stage-1 lists
+ *   automatically trigger Stage-2 detail pulls (liveboard metrics, Top material ASR scripts) silently.
+ * - Seeds a verified LocalAds v3 starter recipe covering overviews, active live/store plans,
+ *   live room list, silent liveboard metrics, and full video material analytics + decay trends + ASR scripts.
  */
 
 const WRITE_VERBS = new Set([
@@ -43,19 +43,24 @@ function shanghaiDateVars(now = Date.now()) {
   const fmt = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' });
   const today = fmt.format(new Date(now));
   const yesterday = fmt.format(new Date(now - 86400000));
+  const days7Ago = fmt.format(new Date(now - 6 * 86400000));
   const dayStartMs = Date.parse(`${today}T00:00:00+08:00`);
   const dayEndMs = Date.parse(`${today}T23:59:59+08:00`);
+  const days7StartMs = Date.parse(`${days7Ago}T00:00:00+08:00`);
   return {
     today,
     yesterday,
+    days7_ago: days7Ago,
     today_start: `${today} 00:00:00`,
     today_end: `${today} 23:59:59`,
     yesterday_start: `${yesterday} 00:00:00`,
     yesterday_end: `${yesterday} 23:59:59`,
+    days7_start: `${days7Ago} 00:00:00`,
     ts_day_start: String(Math.floor(dayStartMs / 1000)),
     ts_day_end: String(Math.floor(dayEndMs / 1000)),
     ts_day_start_ms: String(dayStartMs),
     ts_day_end_ms: String(dayEndMs),
+    ts_7d_start_ms: String(days7StartMs),
     now_ms: String(now),
   };
 }
@@ -263,6 +268,124 @@ function compactApiPayload(parsed) {
     };
   }
 
+  // 4. LocalAds Material Center video material list (strip video_url / head_image_uri / play_token bloat)
+  if (d && typeof d === 'object' && Array.isArray(d.materials)) {
+    const materials = d.materials.slice(0, 15).map(m => {
+      const mt = m?.metrics || {};
+      const num = v => (v === undefined || v === null || v === '' ? 0 : Math.round(Number(v) * 100) / 100);
+      return {
+        material_id: String(m.material_id || ''),
+        title: String(m.title || '').replace(/\s+/g, ' ').trim().slice(0, 56),
+        durationSec: m.duration ? Math.round(Number(m.duration) * 10) / 10 : null,
+        planNum: Number(m.plan_num || 0),
+        cost: num(mt.stat_cost),
+        show: Number(mt.show_cnt || 0),
+        cpm: num(mt.cpm_platform),
+        clicks: Number(mt.click_cnt || 0),
+        ctrPct: num(mt.ctr),
+        play3sPct: num(mt.play_duration_3s_rate),
+        play5sPct: num(mt.play_duration_5s_rate),
+        playOverPct: num(mt.play_over_rate),
+        converts: Number(mt.convert_cnt || 0),
+        cvrPct: num(mt.conversion_rate),
+        convertCost: num(mt.conversion_cost),
+        payOrders: Number(mt.oto_pay_order_count || 0),
+        payGmv: num(mt.oto_pay_order_amount),
+        payRoi: num(mt.oto_pay_order_roi),
+      };
+    });
+    return {
+      status_code: parsed.status_code ?? parsed.code ?? 0,
+      totalCount: Number(d.page_info?.total_count ?? d.total ?? d.materials.length),
+      materials,
+    };
+  }
+
+  // 5. LocalAds Top material multi-day trend (strip signed video/image URLs & compute decay hint)
+  if (d && typeof d === 'object' && Array.isArray(d.material_info)) {
+    const items = d.material_info.slice(0, 6).map(m => {
+      const days = (Array.isArray(m.metric_list) ? m.metric_list : [])
+        .map(x => ({
+          date: String(x.date || ''),
+          cost: Math.round(Number(x.metrics?.stat_cost || 0) * 100) / 100,
+          clicks: Number(x.metrics?.click_cnt || 0),
+          converts: Number(x.metrics?.convert_cnt || 0),
+        }))
+        .filter(x => x.cost > 0 || x.clicks > 0 || x.converts > 0);
+      const peakCost = days.reduce((mx, x) => Math.max(mx, x.cost), 0);
+      const latestCost = days.length > 0 ? days[days.length - 1].cost : 0;
+      const peakIdx = days.findIndex(x => x.cost === peakCost);
+      let trendHint = '平稳';
+      if (days.length >= 2 && peakCost >= 200 && peakIdx < days.length - 1 && latestCost <= peakCost * 0.55) {
+        trendHint = `衰减(较峰值降${Math.round((1 - latestCost / peakCost) * 100)}%)`;
+      } else if (days.length >= 2 && latestCost >= peakCost * 0.95 && latestCost > days[0].cost * 1.3) {
+        trendHint = '起量爬坡';
+      }
+      return {
+        material_id: String(m.material_id || ''),
+        title: String(m.title || '').replace(/\s+/g, ' ').trim().slice(0, 56),
+        totalCost: Math.round(Number(m.metrics?.stat_cost || 0) * 100) / 100,
+        totalClicks: Number(m.metrics?.click_cnt || 0),
+        totalConverts: Number(m.metrics?.convert_cnt || 0),
+        peakCost,
+        latestCost,
+        trendHint,
+        daily: days,
+      };
+    });
+    return {
+      status_code: parsed.status_code ?? parsed.code ?? 0,
+      topMaterials: items,
+    };
+  }
+
+  // 6. LocalAds material quality assessment (highQuality / firstPublish / lowQuality)
+  if (d && typeof d === 'object' && d.highQuality && d.firstPublish) {
+    const pct = v => Math.round(Number(v || 0) * 10000) / 100;
+    return {
+      status_code: parsed.status_code ?? parsed.code ?? 0,
+      highQuality: {
+        activeCount7d: Number(d.highQuality.high_quality_count || 0),
+        count90d: Number(d.highQuality.ninety_days_high_quality_count || 0),
+        cost: Math.round(Number(d.highQuality.high_quality_cost || 0) * 100) / 100,
+        costSharePct: pct(d.highQuality.high_quality_cost_rate),
+        incentiveCost: Math.round(Number(d.highQuality.high_quality_incentive_cost || 0) * 100) / 100,
+      },
+      firstPublish: {
+        activeCount7d: Number(d.firstPublish.first_publish_count || 0),
+        count90d: Number(d.firstPublish.ninety_days_first_publish_count || 0),
+        cost: Math.round(Number(d.firstPublish.first_publish_cost || 0) * 100) / 100,
+        costSharePct: pct(d.firstPublish.first_publish_launch_cost_rate),
+      },
+      lowQuality: d.lowQuality ? {
+        count: Number(d.lowQuality.low_quality_cnt || 0),
+        cost: Math.round(Number(d.lowQuality.low_quality_cost || 0) * 100) / 100,
+        ratePct: pct(d.lowQuality.low_quality_rate),
+      } : null,
+    };
+  }
+
+  // 7. LocalAds official material ASR & script structure insight (content_unstanding)
+  if (d && typeof d === 'object' && !Array.isArray(d)) {
+    const entries = Object.entries(d);
+    if (entries.length > 0 && entries.every(([k, v]) => /^\d{15,20}$/.test(k) && v && typeof v === 'object' && ('asr' in v || 'asr_struct' in v || 'tag_map' in v))) {
+      const scripts = entries.slice(0, 6).map(([mid, v]) => {
+        const tagMap = v.tag_map && typeof v.tag_map === 'object' ? v.tag_map : {};
+        const flatTags = Object.values(tagMap).flat().filter(Boolean).slice(0, 8);
+        return {
+          material_id: mid,
+          scriptStruct: Array.isArray(v.asr_struct) ? v.asr_struct : [],
+          tags: flatTags,
+          asr: String(v.asr || '').replace(/\s+/g, ' ').trim().slice(0, 260),
+        };
+      });
+      return {
+        status_code: parsed.status_code ?? parsed.code ?? 0,
+        scripts,
+      };
+    }
+  }
+
   return summarizeJson(parsed, { maxArray: 20, maxDepth: 5, maxString: 240, maxKeys: 35 });
 }
 
@@ -313,7 +436,8 @@ function validateReadonlyRequest(method, pathWithQuery, body = null) {
   }
   const hasQueryStart = QUERY_PREFIXES.has(first) || (first === 'batch' && QUERY_PREFIXES.has(second));
   const hasQueryEnd = QUERY_SUFFIXES.has(last) || (/^v\d+$/.test(last) && QUERY_SUFFIXES.has(prevLast));
-  if (!hasQueryStart && !hasQueryEnd) {
+  const inReadonlyAnalysisScope = segs.some(s => s === 'analysis' || s === 'insight') && !words.some(w => WRITE_VERBS.has(w));
+  if (!hasQueryStart && !hasQueryEnd && !inReadonlyAnalysisScope) {
     return { ok: false, error: `POST 路径不符合只读查询命名白名单: ${lastSeg}` };
   }
 
@@ -434,13 +558,16 @@ function sanitizeForEach(fe) {
   const from = String(fe.from || '').trim().slice(0, 40);
   const path = String(fe.path || '').trim().slice(0, 120);
   if (!from) return undefined;
-  const maxItems = Math.min(5, Math.max(1, Number(fe.maxItems) || 3));
+  const maxItems = Math.min(8, Math.max(1, Number(fe.maxItems) || 3));
   const clean = { from, path, maxItems };
   if (fe.where && typeof fe.where === 'object' && !Array.isArray(fe.where)) {
     clean.where = fe.where;
   }
   if (fe.itemKey) clean.itemKey = String(fe.itemKey).trim().slice(0, 40);
   if (fe.itemLabel) clean.itemLabel = String(fe.itemLabel).trim().slice(0, 40);
+  if (typeof fe.joinBy === 'string' && fe.joinBy.length > 0) {
+    clean.joinBy = fe.joinBy.slice(0, 4);
+  }
   return clean;
 }
 
@@ -666,25 +793,111 @@ const LOCALADS_SEED_ENDPOINTS = [
     optional: true,
     notes: '免开大屏自动拉取本户前 4 个在播主力间的实时在线人数、大屏整体 GMV/订单/GPM、人均停留秒数及曝光→进房→点击→成交漏斗',
   },
+  {
+    id: 'materialsToday',
+    label: '今日投流视频素材明细（全户 Top 12）',
+    method: 'POST',
+    path: '/material_center/api/v1/analysis/adv/video/material_list?advid={{param:advid}}',
+    bodyTemplate: {
+      fields: [
+        'stat_cost', 'show_cnt', 'cpm_platform', 'click_cnt', 'ctr',
+        'convert_cnt', 'conversion_cost', 'conversion_rate',
+        'total_play', 'play_duration_3s_rate', 'play_duration_5s_rate', 'play_over_rate',
+        'oto_pay_order_count', 'oto_pay_order_amount', 'oto_pay_order_roi',
+      ],
+      order: 1,
+      order_field: 'stat_cost',
+      statistic_start_time: '{{today_start}}',
+      statistic_end_time: '{{today_end}}',
+      page: 1,
+      limit: 12,
+    },
+    optional: true,
+    notes: '免切页拉取今日全户消耗 Top 12 投流视频素材：消耗、CPM、CTR、3秒/5秒/完播率、转化率/成本、成交订单/金额与支付 ROI',
+  },
+  {
+    id: 'materials7d',
+    label: '近 7 日投流视频素材明细（全户 Top 15）',
+    method: 'POST',
+    path: '/material_center/api/v1/analysis/adv/video/material_list?advid={{param:advid}}',
+    bodyTemplate: {
+      fields: [
+        'stat_cost', 'show_cnt', 'cpm_platform', 'click_cnt', 'ctr',
+        'convert_cnt', 'conversion_cost', 'conversion_rate',
+        'total_play', 'play_duration_3s_rate', 'play_duration_5s_rate', 'play_over_rate',
+        'oto_pay_order_count', 'oto_pay_order_amount', 'oto_pay_order_roi',
+      ],
+      order: 1,
+      order_field: 'stat_cost',
+      statistic_start_time: '{{days7_start}}',
+      statistic_end_time: '{{today_end}}',
+      page: 1,
+      limit: 15,
+    },
+    optional: true,
+    notes: '近 7 日全户消耗 Top 15 视频素材，用于识别主力素材、低效耗钱素材与高 ROI 潜力素材',
+  },
+  {
+    id: 'materialTrend7d',
+    label: 'Top 主力素材近 7 日消耗衰减曲线',
+    method: 'GET',
+    path: '/material_center/api/v1/analysis/adv/overview/top_material_info?statistic_start_time={{days7_start}}&statistic_end_time={{today_end}}&metric=0&advid={{param:advid}}',
+    optional: true,
+    notes: '含 Top 素材逐日消耗/点击/转化走势及自动计算的衰减/爬坡提示（trendHint）',
+  },
+  {
+    id: 'materialQuality7d',
+    label: '近 7 日优质/首发/低质素材评估',
+    method: 'POST',
+    path: '/material_center/api/v1/analysis/assess/modules?advid={{param:advid}}',
+    bodyTemplate: {
+      stat_time_low: '{{ts_7d_start_ms}}',
+      stat_time_up: '{{ts_day_end_ms}}',
+      need_low_quality: true,
+    },
+    optional: true,
+    notes: '平台官方优质素材消耗占比、首发素材消耗占比、激励消耗与低质素材数',
+  },
+  {
+    id: 'materialScripts',
+    label: 'Top 5 消耗素材官方口播文案与脚本结构（级联）',
+    method: 'POST',
+    path: '/material_center/api/v1/aic/insight/content_unstanding?advid={{param:advid}}',
+    forEach: {
+      from: 'materials7d',
+      path: 'materials',
+      where: { cost: { gt: 0 } },
+      maxItems: 5,
+      itemKey: 'material_id',
+      joinBy: ',',
+    },
+    bodyTemplate: {
+      mids: '{{item:material_id}}',
+      material_type: 2,
+      with_asr_analysis: true,
+    },
+    optional: true,
+    notes: '免下载视频自动拉取 Top 5 消耗素材的官方口播全文（asr）、脚本结构（scriptStruct）与核心卖点标签（tags）',
+  },
 ];
 
 const DEFAULT_RECIPES = {
   'localads.chengzijianzhan.cn': {
     domain: 'localads.chengzijianzhan.cn',
-    name: '巨量本地推（全量静默配方：总览+计划+大屏）',
-    notes: '开箱即用的本地推全量静默只读配方，免开直播大屏自动级联拉取在播间实时承接与在投计划；如平台改版或需补充接口，AI 可静默探索并调用 save_recipe 覆盖升级。',
+    name: '巨量本地推（全量静默配方：总览+计划+大屏+素材）',
+    notes: '开箱即用的本地推全量静默只读配方 v3，免切页自动级联拉取直播/门店总览、计划预算出价、在播间实时大屏、今日/近7日投流素材明细、7日衰减曲线、优质评估及 Top 素材口播脚本；如平台改版或需补充接口，AI 可静默探索并调用 save_recipe 覆盖升级。',
     endpoints: LOCALADS_SEED_ENDPOINTS,
     source: 'seed',
-    version: 2,
+    version: 3,
     updatedAt: 0,
   },
   'localads.oceanengine.com': {
     domain: 'localads.oceanengine.com',
-    name: '巨量本地推（全量静默配方：总览+计划+大屏）',
-    notes: '同 localads.chengzijianzhan.cn 预置全量静默只读配方，可随时自我迭代更新。',
+    name: '巨量本地推（全量静默配方：总览+计划+大屏+素材）',
+    notes: '同 localads.chengzijianzhan.cn 预置全量静默只读配方 v3，可随时自我迭代更新。',
     endpoints: LOCALADS_SEED_ENDPOINTS,
     source: 'seed',
-    version: 2,
+    version: 3,
     updatedAt: 0,
   },
 };
@@ -798,7 +1011,7 @@ async function executeRecipe(recipe, tabUrl, readonlyFetcher, now = Date.now()) 
         data: { items: [], reason: '上游列表为空' },
       };
     }
-    const maxItems = Math.min(5, Math.max(1, Number(fe.maxItems) || 3));
+    const maxItems = Math.min(8, Math.max(1, Number(fe.maxItems) || 3));
     const matched = sourceList.filter(it => matchesWhere(it, fe.where)).slice(0, maxItems);
     if (matched.length === 0) {
       return {
@@ -808,7 +1021,33 @@ async function executeRecipe(recipe, tabUrl, readonlyFetcher, now = Date.now()) 
         optional: Boolean(ep.optional),
         ok: true,
         skipped: true,
-        data: { items: [], reason: '当前无匹配在播条目' },
+        data: { items: [], reason: '当前无匹配条目' },
+      };
+    }
+
+    // Batch join mode (e.g. joinBy: ',' -> one single POST with comma-separated IDs)
+    if (fe.joinBy && fe.itemKey) {
+      const ids = matched.map(it => String(it?.[fe.itemKey] ?? '').trim()).filter(Boolean);
+      if (ids.length === 0) {
+        return {
+          id: ep.id,
+          label: ep.label,
+          notes: ep.notes || '',
+          optional: Boolean(ep.optional),
+          ok: true,
+          skipped: true,
+          data: { items: [], reason: `上游缺少 ${fe.itemKey}` },
+        };
+      }
+      const joinedItem = { [fe.itemKey]: ids.join(fe.joinBy) };
+      const sub = await runSingleEndpoint(ep, tabUrl, readonlyFetcher, now, joinedItem);
+      return {
+        id: ep.id,
+        label: ep.label,
+        notes: ep.notes || '',
+        optional: Boolean(ep.optional),
+        ok: sub.ok,
+        ...(sub.ok ? { data: sub.data } : { error: sub.error }),
       };
     }
 

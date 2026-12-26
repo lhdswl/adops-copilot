@@ -1,6 +1,6 @@
 {
   "name": "adops-copilot",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "开源、零后端、严格只读的跨平台 Chrome/Edge 侧边栏 AI 投流副驾（支持巨量本地推、巨量千川、小红书聚光、抖音来客及任意网页投放后台）",
   "license": "MIT",
   "type": "commonjs",
