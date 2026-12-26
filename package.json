@@ -1,0 +1,26 @@
+{
+  "name": "adops-copilot",
+  "version": "1.0.0",
+  "description": "开源、零后端、严格只读的跨平台 Chrome/Edge 侧边栏 AI 投流副驾（支持巨量本地推、巨量千川、小红书聚光、抖音来客及任意网页投放后台）",
+  "license": "MIT",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build": "node scripts/build-extension.mjs",
+    "test": "node --test tests/*.test.js",
+    "test:e2e": "node scripts/build-extension.mjs && node tests/e2e-extension.mjs",
+    "pack": "node scripts/build-extension.mjs && node scripts/pack-release.mjs"
+  },
+  "keywords": [
+    "chrome-extension",
+    "side-panel",
+    "ai-agent",
+    "adops",
+    "localads",
+    "qianchuan",
+    "media-buying",
+    "openai-compatible"
+  ]
+}

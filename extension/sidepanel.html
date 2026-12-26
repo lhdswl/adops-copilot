@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AdOps 投流副驾</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <header id="topbar">
+    <div class="brand-left">
+      <i id="status-dot" class="dot normal"></i>
+      <span class="brand-name">AdOps 副驾</span>
+    </div>
+    <div class="topbar-right">
+      <button id="btn-patrol" class="text-btn" type="button" title="立即并发拉取全部打开的广告户并由大模型全量巡检">巡检</button>
+      <button id="btn-memory" class="text-btn" type="button" title="查看与编辑三层投流记忆及自进化取数配方">记忆</button>
+      <button id="btn-theme" class="text-btn" type="button">深色</button>
+      <button id="btn-settings" class="text-btn" type="button">设置</button>
+      <button id="btn-new-chat" class="text-btn" type="button" title="归档当前会话到「记忆→历史」并开始新对话（不丢记录）">新对话</button>
+    </div>
+  </header>
+
+  <div id="tab-strip" class="tab-strip hidden" role="tablist" aria-label="已接入的广告后台标签页"></div>
+
+  <main id="chat-scroll" class="chat-scroll">
+    <div id="empty-state" class="empty-state">
+      <div class="empty-title">浏览器内置 AI 投流副驾</div>
+      <p id="empty-sub" class="empty-sub">支持巨量本地推、巨量千川及任意新后台；直接对话即可自动嗅探接口、拉取实盘数据并沉淀取数配方。</p>
+      <div id="setup-banner" class="setup-banner hidden">
+        <span>尚未配置大模型 API</span>
+        <button id="btn-quick-settings" class="ghost-btn compact" type="button">去配置</button>
+      </div>
+      <div class="quick-prompts">
+        <button class="prompt-chip" type="button" data-prompt="看一下当前打开的各户实时数据，分口径列个简明表格并给判断">看各户实时数据</button>
+        <button class="prompt-chip" type="button" data-prompt="帮我巡检所有开着的广告户，看有没有边际跌穿、跑飞或需要立刻调整的地方">全户风险巡检</button>
+        <button class="prompt-chip" type="button" data-prompt="根据当前实盘数据生成一份纯事实 Markdown 日报，直播与门店等不同口径严格分列">生成纯事实日报</button>
+      </div>
+    </div>
+
+    <div id="chat-list" class="chat-list"></div>
+  </main>
+
+  <button id="btn-scroll-bottom" class="scroll-bottom-btn hidden" type="button" title="回到最新消息">↓ 回最新</button>
+
+  <footer id="composer">
+    <div class="input-box">
+      <textarea id="chat-input" rows="1" placeholder="直接问数据、分析，或教我记住打法…" autocomplete="off"></textarea>
+      <button id="btn-send" class="primary-btn compact" type="button">发送</button>
+    </div>
+    <div class="footer-meta">
+      <button id="btn-patrol-cfg" class="patrol-pill-btn" type="button" title="按户独立设置定时巡检：关闭 / 仅异常告警（0额度静默采数）/ 定时全分析">
+        <span id="patrol-summary-text">定时巡检：关</span>
+      </button>
+      <div class="meta-right">
+        <select id="model-quick-select" class="model-select hidden" title="快速切换模型"></select>
+        <button id="model-hint" class="link-btn" type="button" title="点击打开模型设置">未配置模型</button>
+        <select id="effort-quick-select" class="effort-select hidden" title="调整推理/思考程度（默认不传参数；不支持的模型会自动兼容降级）">
+          <option value="">思:默认</option>
+          <option value="none">思:关</option>
+          <option value="low">思:低</option>
+          <option value="medium">思:中</option>
+          <option value="high">思:高</option>
+        </select>
+        <span class="readonly-tag">只读</span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Modals -->
+  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <!-- Settings Modal -->
+    <div id="modal-settings" class="modal hidden">
+      <div class="modal-head">
+        <h2>模型与巡检设置</h2>
+        <button class="icon-btn modal-close" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <form id="form-settings" class="form-grid">
+          <div class="preset-block">
+            <span class="muted small-note">快速填入主流 OpenAI 兼容 API 地址：</span>
+            <div class="preset-chips">
+              <button class="ghost-btn compact" type="button" data-api-preset="https://api.deepseek.com/v1" data-preset-name="DeepSeek">DeepSeek</button>
+              <button class="ghost-btn compact" type="button" data-api-preset="https://api.siliconflow.cn/v1" data-preset-name="硅基流动">硅基流动</button>
+              <button class="ghost-btn compact" type="button" data-api-preset="https://openrouter.ai/api/v1" data-preset-name="OpenRouter">OpenRouter</button>
+              <button class="ghost-btn compact" type="button" data-api-preset="https://api.openai.com/v1" data-preset-name="OpenAI">OpenAI</button>
+            </div>
+          </div>
+          <label>
+            <span>API Base URL（任意 OpenAI 兼容接口）</span>
+            <input id="set-base-url" type="url" placeholder="https://api.deepseek.com/v1">
+          </label>
+          <label>
+            <span>API Key（仅保存在本机浏览器，不经第三方服务器）</span>
+            <input id="set-api-key" type="password" placeholder="sk-...">
+          </label>
+          <label>
+            <div class="label-row">
+              <span>选择模型</span>
+              <button id="btn-refresh-models" class="link-btn" type="button">刷新列表</button>
+            </div>
+            <select id="set-model-select" class="hidden"></select>
+            <input id="set-model" type="text" placeholder="deepseek-chat / gpt-4o / claude-sonnet-4">
+          </label>
+          <label>
+            <span>思考程度（reasoning_effort，不支持的模型自动降级）</span>
+            <select id="set-reasoning-effort">
+              <option value="">默认（按模型自带行为）</option>
+              <option value="none">关闭（none · 最快响应）</option>
+              <option value="low">低（low · 日常盯盘）</option>
+              <option value="medium">中（medium · 均衡推荐）</option>
+              <option value="high">高（high · 深度诊断）</option>
+            </select>
+          </label>
+          <label id="clear-key-wrap" class="check-inline hidden">
+            <input id="set-clear-key" type="checkbox">
+            <span>清除已保存的 API Key</span>
+          </label>
+
+          <div class="test-row">
+            <button id="btn-test-conn" class="ghost-btn compact" type="button">测试连接</button>
+            <span id="test-result" class="muted small-note"></span>
+          </div>
+
+          <hr class="hairline">
+
+          <div class="form-two">
+            <label>
+              <span>新开户默认巡检（兜底）</span>
+              <select id="set-patrol-min">
+                <option value="0">关闭（推荐）</option>
+                <option value="5">每 5 分钟</option>
+                <option value="10">每 10 分钟</option>
+                <option value="15">每 15 分钟</option>
+              </select>
+            </label>
+            <label class="check-inline align-end">
+              <input id="set-notify" type="checkbox" checked>
+              <span>告警时弹桌面通知</span>
+            </label>
+          </div>
+          <div class="preset-row">
+            <button id="btn-open-patrol-from-settings" class="link-btn" type="button">按户独立配置巡检策略 →</button>
+          </div>
+
+          <div id="custom-hosts-wrap" class="hidden">
+            <hr class="hairline">
+            <div class="sub-head">已额外接入的站点</div>
+            <div id="custom-hosts-list" class="chip-list"></div>
+          </div>
+
+          <div id="settings-feedback" class="feedback hidden"></div>
+          <div class="modal-actions">
+            <button class="ghost-btn compact modal-close" type="button">关闭</button>
+            <button class="primary-btn compact" type="submit">保存设置</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Per-Account Patrol Modal -->
+    <div id="modal-patrol" class="modal hidden">
+      <div class="modal-head">
+        <h2>分户定时巡检</h2>
+        <button class="icon-btn modal-close" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="patrol-batch-bar">
+          <span class="muted small-note">每个户独立生效，改完即保存</span>
+          <div class="patrol-batch-btns">
+            <button id="btn-patrol-all-alert" class="link-btn" type="button">全改仅异常</button>
+            <span class="sep">·</span>
+            <button id="btn-patrol-all-off" class="link-btn" type="button">全部关闭</button>
+          </div>
+        </div>
+        <div id="patrol-account-list" class="stack"></div>
+        <p class="muted small-note patrol-legend">
+          <strong>仅异常</strong>：后台 0 额度静默采数，只在边际 ROI 跌穿、预算 ≥90% 撞顶、直播在线骤降/卡顿时唤醒大模型告警；<strong>全分析</strong>：按各自周期出完整盘面诊断。也可直接发消息说「品牌户A改仅异常、门店户B关掉」。
+        </p>
+      </div>
+    </div>
+
+    <!-- Memory & Recipes Modal -->
+    <div id="modal-memory" class="modal hidden">
+      <div class="modal-head">
+        <h2>投流记忆与取数配方</h2>
+        <button class="icon-btn modal-close" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-tabs modal-tabs-4">
+        <button id="tab-mem-notes" class="seg-btn active" type="button">记忆</button>
+        <button id="tab-mem-kb" class="seg-btn" type="button">知识库</button>
+        <button id="tab-mem-history" class="seg-btn" type="button">历史</button>
+        <button id="tab-mem-recipes" class="seg-btn" type="button">配方</button>
+      </div>
+      <div class="modal-body">
+        <div id="pane-mem-notes">
+          <form id="form-add-memory" class="form-grid compact-form">
+            <div class="form-two">
+              <label>
+                <span>作用域</span>
+                <input id="mem-scope" type="text" value="global" placeholder="global / platform:域名 / account:ID">
+              </label>
+              <label>
+                <span>主题</span>
+                <input id="mem-key" type="text" placeholder="如：晚场调价纪律">
+              </label>
+            </div>
+            <label>
+              <span>操盘经验 / 规则内容</span>
+              <textarea id="mem-content" rows="2" placeholder="例如：主投户晚场 20:00 后不再降 ROI，优先保盈利。"></textarea>
+            </label>
+            <div class="modal-actions">
+              <button class="primary-btn compact" type="submit">写入记忆</button>
+            </div>
+          </form>
+          <hr class="hairline">
+          <div id="memory-list" class="stack"></div>
+        </div>
+
+        <div id="pane-mem-kb" class="hidden">
+          <p id="kb-stats" class="muted small-note"></p>
+          <div id="kb-list" class="stack"></div>
+        </div>
+
+        <div id="pane-mem-history" class="hidden">
+          <p class="muted small-note">点「新对话」时会自动归档保留最近 30 场会话，AI 跨日复盘时可自动检索；点「恢复」可切回继续聊。</p>
+          <div id="history-list" class="stack"></div>
+        </div>
+
+        <div id="pane-mem-recipes" class="hidden">
+          <p class="muted small-note">大模型首次进入新平台或接口报错时，会自动探索真实接口并把最优只读配方沉淀到这里；点「重置」可让它重新学习。</p>
+          <div id="recipe-list" class="stack"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="sidepanel.js"></script>
+</body>
+</html>
